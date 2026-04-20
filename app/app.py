@@ -13,12 +13,20 @@ def ensure_log_file():
         if not os.path.exists(LOG_FILE):
             with open(LOG_FILE, "w", encoding="utf-8") as f:
                 f.write(LOG_HEADER)
-        else:
-            with open(LOG_FILE, "r+", encoding="utf-8") as f:
-                content = f.read()
-                if not content.startswith(LOG_HEADER.strip()):
-                    f.seek(0, 0)
-                    f.write(LOG_HEADER + content)
+            return
+
+        with open(LOG_FILE, "r+", encoding="utf-8") as f:
+            content = f.read()
+            if not content:
+                f.write(LOG_HEADER)
+            elif not content.startswith(LOG_HEADER.strip()):
+                f.seek(0, 0)
+                f.write(LOG_HEADER + content)
+
+    except PermissionError:
+        print("Error: permisos insuficientes para acceder al log.")
+    except FileNotFoundError:
+        print("Error: fichero de log no encontrado.")
     except Exception as e:
         print(f"Error asegurando log: {e}")
 
@@ -107,6 +115,7 @@ def index():
 def admin():
     verify = request.headers.get("X-SSL-Client-Verify", "")
     dn = request.headers.get("X-SSL-Client-S-DN", "")
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr)
 
     if verify != "SUCCESS":
         return "Acceso denegado: certificado no verificado.", 403
@@ -114,6 +123,12 @@ def admin():
     dn_data = parse_dn(dn)
     if dn_data.get("CN") != "Superusuario":
         return "Acceso denegado: no eres superusuario.", 403
+
+    nombre_admin = dn_data.get("CN", "Desconocido")
+    email_admin = dn_data.get("emailAddress", "Sin email")
+
+    # Registrar también el acceso al panel admin
+    log_access(nombre_admin, email_admin, ip)
 
     rows = []
     try:
@@ -128,24 +143,25 @@ def admin():
 
             parts = line.split(",")
             if len(parts) != 4:
+                print(f"Línea mal formateada ignorada: {line}")
                 continue
 
-            timestamp, nombre, email, ip = parts
+            timestamp, nombre, email, ip_line = parts
             rows.append({
                 "timestamp": timestamp,
                 "nombre": nombre,
                 "email": email,
-                "ip": ip
+                "ip": ip_line
             })
 
         rows.sort(key=lambda x: x["timestamp"], reverse=True)
-	filtro = request.args.get("q", "").strip().lower()
 
-	if filtro:
-        rows = [
-        r for r in rows
-        if filtro in r["nombre"].lower() or filtro in r["email"].lower()
-    ]
+        filtro = request.args.get("q", "").strip().lower()
+        if filtro:
+            rows = [
+                r for r in rows
+                if filtro in r["nombre"].lower() or filtro in r["email"].lower()
+            ]
 
     except Exception as e:
         return f"Error leyendo el log: {e}", 500
@@ -159,18 +175,34 @@ def admin():
         <meta charset="utf-8">
         <title>Panel admin</title>
         <style>
-            body { font-family: Arial, sans-serif; margin: 40px; background: #f4f6f8; }
-            h1 { color: #1f2d3d; }
-            .stats {
-                background: white; padding: 15px; margin-bottom: 20px;
-                border-radius: 10px; box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+            body {
+                font-family: Arial, sans-serif;
+                margin: 40px;
+                background: #f4f6f8;
             }
-            table {
-                width: 100%; border-collapse: collapse; background: white;
+            h1 {
+                color: #1f2d3d;
+                margin-bottom: 24px;
+            }
+            .stats {
+                background: white;
+                padding: 18px;
+                margin-bottom: 20px;
+                border-radius: 10px;
                 box-shadow: 0 2px 6px rgba(0,0,0,0.08);
             }
+            table {
+                width: 100%;
+                border-collapse: collapse;
+                background: white;
+                box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+                border-radius: 10px;
+                overflow: hidden;
+            }
             th, td {
-                padding: 12px; border: 1px solid #ddd; text-align: left;
+                padding: 12px;
+                border: 1px solid #ddd;
+                text-align: left;
             }
             th {
                 background: #dfe6e9;
@@ -187,28 +219,37 @@ def admin():
             <p><strong>Total de accesos:</strong> {{ total_accesos }}</p>
             <p><strong>Usuarios distintos:</strong> {{ usuarios_distintos }}</p>
         </div>
-	<form method="get" style="margin-bottom: 20px;">
-    <input
-        type="text"
-        name="q"
-        placeholder="Filtrar por nombre o email"
-        value="{{ filtro }}"
-        style="padding: 10px; width: 280px; border: 1px solid #ccc; border-radius: 6px;"
-    >
-    <button
-        type="submit"
-        style="padding: 10px 14px; border: none; border-radius: 6px; background: #2c3e50; color: white; cursor: pointer;"
-    >
-        Buscar
-    </button>
-    <button
-        type="button"
-        onclick="window.location.href='/admin'"
-        style="padding: 10px 14px; border: none; border-radius: 6px; background: #7f8c8d; color: white; cursor: pointer;"
-    >
-        Limpiar
-      </button>
-    </form>
+
+        <form method="get" style="margin-bottom: 20px;">
+            <input
+                type="text"
+                name="q"
+                placeholder="Filtrar por nombre o email"
+                value="{{ filtro }}"
+                style="padding: 10px; width: 280px; border: 1px solid #ccc; border-radius: 6px;"
+            >
+            <button
+                type="submit"
+                style="padding: 10px 14px; border: none; border-radius: 6px; background: #2c3e50; color: white; cursor: pointer;"
+            >
+                Buscar
+            </button>
+            <button
+                type="button"
+                onclick="window.location.href='/admin'"
+                style="padding: 10px 14px; border: none; border-radius: 6px; background: #7f8c8d; color: white; cursor: pointer;"
+            >
+                Limpiar
+            </button>
+        </form>
+
+        <button
+            type="button"
+            onclick="window.location.reload()"
+            style="padding: 10px 14px; border: none; border-radius: 6px; background: #27ae60; color: white; cursor: pointer; margin-bottom: 20px;"
+        >
+            Actualizar
+        </button>
 
         <table>
             <thead>
@@ -220,14 +261,20 @@ def admin():
                 </tr>
             </thead>
             <tbody>
-                {% for r in rows %}
-                <tr>
-                    <td>{{ r.timestamp }}</td>
-                    <td>{{ r.nombre }}</td>
-                    <td>{{ r.email }}</td>
-                    <td>{{ r.ip }}</td>
-                </tr>
-                {% endfor %}
+                {% if rows %}
+                    {% for r in rows %}
+                    <tr>
+                        <td>{{ r.timestamp }}</td>
+                        <td>{{ r.nombre }}</td>
+                        <td>{{ r.email }}</td>
+                        <td>{{ r.ip }}</td>
+                    </tr>
+                    {% endfor %}
+                {% else %}
+                    <tr>
+                        <td colspan="4">No hay accesos que coincidan con el filtro.</td>
+                    </tr>
+                {% endif %}
             </tbody>
         </table>
     </body>
@@ -238,7 +285,7 @@ def admin():
         total_accesos=total_accesos,
         usuarios_distintos=usuarios_distintos,
         rows=rows,
-	filtro=filtro
+        filtro=request.args.get("q", "").strip()
     )
 
 
